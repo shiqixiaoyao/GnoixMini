@@ -114,7 +114,11 @@ final class SourceStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let subsKey = "gnoixmini.subscriptions"
-    private let appsKey = "gnoixmini.appsources"
+    private let appsRawKey = "gnoixmini.appsources.raw"
+
+    /// 应用源只做展示，没必要为存盘去实现 Encodable：
+    /// 直接把原始 JSON 按 identifier 存下来，读的时候再解一遍。
+    private var appSourceRawByID: [String: Data] = [:]
 
     private init() { load() }
 
@@ -125,9 +129,11 @@ final class SourceStore: ObservableObject {
            let decoded = try? JSONDecoder().decode([ContentSubscription].self, from: data) {
             subscriptions = decoded
         }
-        if let data = defaults.data(forKey: appsKey),
-           let decoded = try? JSONDecoder().decode([AppSource].self, from: data) {
-            appSources = decoded
+        if let raws = defaults.dictionary(forKey: appsRawKey) as? [String: Data] {
+            appSourceRawByID = raws
+            appSources = raws.values.compactMap {
+                try? JSONDecoder().decode(AppSource.self, from: $0)
+            }
         }
     }
 
@@ -135,9 +141,7 @@ final class SourceStore: ObservableObject {
         if let data = try? JSONEncoder().encode(subscriptions) {
             defaults.set(data, forKey: subsKey)
         }
-        if let data = try? JSONEncoder().encode(appSources) {
-            defaults.set(data, forKey: appsKey)
-        }
+        defaults.set(appSourceRawByID, forKey: appsRawKey)
     }
 
     // MARK: 解析
@@ -187,6 +191,7 @@ final class SourceStore: ObservableObject {
         case .apps(let src):
             appSources.removeAll { $0.identifier == src.identifier }
             appSources.append(src)
+            appSourceRawByID[src.id] = data
             persist()
             LogStore.shared.append(
                 "导入应用源「\(src.name ?? src.identifier ?? "?")」：\(src.apps?.count ?? 0) 个 App",
@@ -223,12 +228,14 @@ final class SourceStore: ObservableObject {
 
     func removeAppSource(_ src: AppSource) {
         appSources.removeAll { $0.id == src.id }
+        appSourceRawByID.removeValue(forKey: src.id)
         persist()
     }
 
     func clearAll() {
         subscriptions.removeAll()
         appSources.removeAll()
+        appSourceRawByID.removeAll()
         persist()
     }
 
