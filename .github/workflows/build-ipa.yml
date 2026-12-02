@@ -134,7 +134,10 @@ jobs:
           check_abi() {
             local plugin="$1" dep="$2" label="$3"
             echo "=== ABI 检查：${label} ==="
-            nm -u "$plugin" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | grep -E "$label" | sort -u > /tmp/need.txt || true
+            # 注意：Swift 的协议一致性描述符符号名里会同时出现两个模块名
+            # （如 _$s14GnoixPluginKit25AutoDecryptImageProcessorV10Kingfisher0fG0AAMc），
+            # 查 Kingfisher 时必须把 GnoixPluginKit 的排掉，否则会误报缺失。
+            nm -u "$plugin" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | grep -E "$label"               | { if [ "$label" = "Kingfisher" ]; then grep -v "GnoixPluginKit"; else cat; fi; }               | sort -u > /tmp/need.txt || true
             nm -gU "$dep" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | sort -u > /tmp/have.txt || true
             echo "需要 $(wc -l < /tmp/need.txt) 个符号，提供 $(wc -l < /tmp/have.txt) 个"
             comm -23 /tmp/need.txt /tmp/have.txt > /tmp/missing.txt || true
