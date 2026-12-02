@@ -276,15 +276,24 @@ jobs:
           xcodegen generate
           xcodebuild -project GnoixMini.xcodeproj -scheme GnoixMini \
             -configuration Debug -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee sim-build.log | tail -40
 
       - name: 启动并校验插件真的注册进来了
         run: |
           set -uo pipefail
-          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          # macos-15 镜像有时不预装 iPhone 16，冒烟不能依赖具体机型名。
+          # 优先复用任意可用 iPhone，没有就自己建一个（先挑可用 runtime）。
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone" | head -1 | sed -nE 's/.*\(([0-9A-Fa-f-]{36})\).*/\1/p')
+          if [ -z "$DEV" ]; then
+            RUNTIME=$(xcrun simctl list runtimes available \
+              | grep 'iOS' | tail -1 | sed -nE 's/.*\(([^)]+)\)$/\1/p')
+            echo "runtime=$RUNTIME"
+            DEV=$(xcrun simctl create "GnoixSmoke" "iPhone 16" "$RUNTIME")
+          fi
           echo "device=$DEV"
+          test -n "$DEV" || { echo "FAIL：没有任何可用模拟器"; exit 1; }
           xcrun simctl boot "$DEV" || true
           xcrun simctl bootstatus "$DEV" -b
           APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
