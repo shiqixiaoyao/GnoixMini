@@ -448,23 +448,58 @@ final class PluginStore: ObservableObject {
 
     /// 从 .gnoixplugin（ZIP）安装到沙盒
     @discardableResult
-    func install(from zipURL: URL) throws -> PluginRecord {
-        let data = try Data(contentsOf: zipURL)
-        let archive = try ZipArchive(data: data)
-        let entries = try archive.entries()
-
-        guard entries.contains(where: { $0.path == "manifest.json" && !$0.isDirectory }) else {
-            throw NSError(domain: "GnoixMini", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "包里没有 manifest.json，不是合法的 .gnoixplugin"
-            ])
+    /// 找到真正含 manifest.json 的那一层。
+    /// 「文件」App 解压后常见两种形状：包目录直接是根，或者外面还套一层同名目录。
+    private func manifestRoot(in dir: URL) throws -> URL {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dir.appendingPathComponent("manifest.json").path) {
+            return dir
         }
+        let subs = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        for sub in subs {
+            let isDir = (try? sub.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDir else { continue }
+            if fm.fileExists(atPath: sub.appendingPathComponent("manifest.json").path) {
+                return sub
+            }
+        }
+        throw NSError(domain: "GnoixMini", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "目录里找不到 manifest.json，不是合法的 .gnoixplugin"
+        ])
+    }
+
+    func install(from zipURL: URL) throws -> PluginRecord {
+        // iOS 的「文件」App 会把某些归档自动解成同名文件夹。用户看到的
+        // 「VideoPlugin.gnoixplugin」因此可能不是 ZIP 而是目录 —— 这时候
+        // 走目录安装分支，而不是拿 Data(contentsOf:) 去读一个目录。
+        var isDirectory: ObjCBool = false
+        FileManager.default.fileExists(atPath: zipURL.path, isDirectory: &isDirectory)
 
         // 先解到临时目录，读 manifest 拿到 id 后再落到正式目录
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("gnoix-install-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
 
-        try archive.extractAll(to: tmp)
+        if isDirectory.boolValue {
+            let fm = FileManager.default
+            try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+            let source = try manifestRoot(in: zipURL)
+            let items = try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+            for item in items {
+                try fm.copyItem(at: item, to: tmp.appendingPathComponent(item.lastPathComponent))
+            }
+        } else {
+            let data = try Data(contentsOf: zipURL)
+            let archive = try ZipArchive(data: data)
+            let entries = try archive.entries()
+
+            guard entries.contains(where: { $0.path == "manifest.json" && !$0.isDirectory }) else {
+                throw NSError(domain: "GnoixMini", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "包里没有 manifest.json，不是合法的 .gnoixplugin"
+                ])
+            }
+            try archive.extractAll(to: tmp)
+        }
 
         let manifestData = try Data(contentsOf: tmp.appendingPathComponent("manifest.json"))
         let manifest = try JSONDecoder().decode(GnoixPluginManifest.self, from: manifestData)

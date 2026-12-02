@@ -18,13 +18,14 @@ struct PluginsView: View {
     @State private var importError: String?
     @State private var pendingDelete: PluginRecord?
 
-    private var pluginUTType: [UTType] {
-        var types: [UTType] = []
-        if let t = UTType(filenameExtension: "gnoixplugin") { types.append(t) }
-        types.append(.zip)
-        types.append(.data)
-        return types
-    }
+    /// 这里必须用 `public.item`（任意文件/文件夹）。
+    ///
+    /// 之前写的是 `[.zip, .data]`：`.gnoixplugin` 是自定义扩展名，系统里没有
+    /// 注册对应 UTType，`UTType(filenameExtension:)` 拿到的是没有继承关系的
+    /// 动态类型，文件选择器会把真实包置灰——表现就是「在文件里选不了」。
+    /// 放成 `.item` 后所有东西都能选，类型校验交给 install(from:) 自己做，
+    /// 错误信息也比系统过滤器的沉默拒绝有用得多。
+    private let pluginUTType: [UTType] = [.item]
 
     var body: some View {
         NavigationStack {
@@ -70,7 +71,7 @@ struct PluginsView: View {
                         Label("重新扫描并加载", systemImage: "arrow.clockwise")
                     }
                 } footer: {
-                    Text("也可以直接把包丢进「文件」App 的 我的 iPhone → GnoixMini → Plugins/。")
+                    Text("两种方式：① 点上面按钮，选择器里允许选「所有文件」；② 在「文件」App 里长按 .gnoixplugin → 共享 → GnoixMini。也可以直接把包放进 我的 iPhone → GnoixMini → Plugins/ 再点「重新扫描并加载」。")
                 }
             }
             .navigationTitle("插件")

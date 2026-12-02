@@ -171,8 +171,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shiqixiaoyao.gnoixmini
-        MARKETING_VERSION: "2.0.0"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "2.1.0"
+        CURRENT_PROJECT_VERSION: "3"
         TARGETED_DEVICE_FAMILY: "1,2"
         # 内嵌插件如果自带私有依赖，会放在 <Plugin>.framework/Frameworks/ 下，
         # 这些 @rpath/xxx.framework 依赖要靠可执行文件的 rpath 才能解析到。
@@ -182,12 +182,39 @@ targets:
       path: GnoixMini/Info.plist
       properties:
         CFBundleDisplayName: GnoixMini
-        CFBundleShortVersionString: "2.0.0"
-        CFBundleVersion: "2"
+        CFBundleShortVersionString: "2.1.0"
+        CFBundleVersion: "3"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # ── 让「文件」App 能把插件包 / 源配置直接递给本 App ──
+        # 只有 LSSupportsOpeningDocumentsInPlace 而没有 CFBundleDocumentTypes，
+        # 分享菜单里根本不会出现 GnoixMini，这就是「在文件里选不了」的根因之一。
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: "Gnoix 插件包"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.shiqixiaoyao.gnoixplugin
+          - CFBundleTypeName: "ZIP 归档"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.zip-archive
+          - CFBundleTypeName: "JSON 配置"
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.json
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.shiqixiaoyao.gnoixplugin
+            UTTypeDescription: "Gnoix 插件包"
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - gnoixplugin
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

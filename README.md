@@ -216,6 +216,25 @@ AltStore / SideStore 格式，顶层是 `apps[]`，每个 app 带 `versions[]`�
 
 ---
 
+## 三点五、把插件包弄进 App（v2.1 修复「在文件里选不了」）
+
+三条路都能用：
+
+1. 插件页 →「导入 .gnoixplugin」→ 选择器里选**所有文件**。
+   `allowedContentTypes` 已改为 `public.item`；自定义扩展名不再被系统静默过滤。
+2. 「文件」App 里长按包 → 共享 → **GnoixMini**。App 已声明
+   `CFBundleDocumentTypes` + `.gnoixplugin` 的 `UTImportedTypeDeclarations`，
+   所以会出现在分享菜单里；`onOpenURL` 直接接住并导入。
+3. 「文件」App → 我的 iPhone → GnoixMini → `Plugins/` → 丢进去 → 回插件页点「重新扫描并加载」。
+
+「文件」App 有时会把归档自动解成同名**目录**，导入逻辑也认这种形状：
+它会找含 `manifest.json` 的那一层（可能外面还套一层同名目录），再复制到 `Documents/Plugins/`。
+
+注意：能导入 ≠ 能加载。沙盒里的插件二进制没签名，宿主只发现、不自动 `dlopen`。
+想加载必须解决签名（官方用 ZSign 重签），这也是本工程的边界所在。
+
+---
+
 ## 四、本工程的边界
 
 - **不内置任何具体影视源地址**。App 里只有一个 `config.example.json`，域名全是 `example.com`。

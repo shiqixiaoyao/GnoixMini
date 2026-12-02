@@ -29,7 +29,9 @@ struct SourcesView: View {
             .navigationTitle("源")
             .fileImporter(
                 isPresented: $showImporter,
-                allowedContentTypes: [.json, .data],
+                // 同插件页：自定义扩展名在系统里没有 UTType 时会被静默过滤，
+                // 直接放行所有文件，格式校验交给 importData。
+                allowedContentTypes: [.item],
                 allowsMultipleSelection: false
             ) { result in
                 handleFileImport(result)
