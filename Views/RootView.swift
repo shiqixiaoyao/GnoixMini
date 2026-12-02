@@ -20,6 +20,7 @@ struct RootView: View {
         static let logs    = "__tab.logs"
     }
 
+    @MainActor
     private var modules: [RegisteredModule] {
         ModuleRegistry.shared.sortedModules
     }

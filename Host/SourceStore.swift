@@ -102,7 +102,8 @@ enum SourceParseError: LocalizedError {
 
 // MARK: - Store
 
-@MainActor
+/// 不加 @MainActor：这里没有任何主线程专属调用（只碰 UserDefaults / LogStore / URLSession），
+/// 保持 nonisolated 才能让视图的属性初始化器安全地拿到 shared。
 final class SourceStore: ObservableObject {
     static let shared = SourceStore()
 
@@ -141,7 +142,7 @@ final class SourceStore: ObservableObject {
 
     // MARK: 解析
 
-    nonisolated static func parse(_ data: Data, sourceURL: String?) throws -> SourceKind {
+    static func parse(_ data: Data, sourceURL: String?) throws -> SourceKind {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SourceParseError.badJSON("顶层不是对象")
         }

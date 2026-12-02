@@ -13,6 +13,7 @@
 
 import Foundation
 import SwiftUI
+import Combine
 import GnoixPluginKit
 
 @MainActor

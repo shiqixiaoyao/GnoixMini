@@ -17,3 +17,6 @@ sim-build.log
 
 # macOS
 .DS_Store
+
+# CI 动态克隆的第三方源码
+vendor/

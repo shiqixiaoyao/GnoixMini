@@ -62,15 +62,19 @@ jobs:
           cat video/manifest.json
           test -d video/VideoPlugin.framework
 
-      - name: 从官方宿主提取 Kingfisher（插件依赖但没自带）
+      # 契约层的 AutoDecryptImageProcessor 公开遵循 Kingfisher 的 ImageProcessor，
+      # VideoPlugin 又引用这个类型 10 次 —— 编译期和运行期必须是同一份 Kingfisher。
+      # 官方 IPA 里那份只有二进制、没有 .swiftmodule，没法 import，
+      # 所以按官方版本号（8.5.0）拉源码自己编成动态 framework。
+      - name: 拉取 Kingfisher 8.5.0 源码
         run: |
           set -euo pipefail
-          cd staging
-          echo "→ 下载官方宿主，只为取 Kingfisher.framework"
-          curl -fsSL --retry 3 -o Gnoix.ipa "$HOST_IPA"
-          unzip -q -o Gnoix.ipa "Payload/Gnoix.app/Frameworks/Kingfisher.framework/*" -d host
-          ls -R host/Payload/Gnoix.app/Frameworks/Kingfisher.framework | head -20
-          test -f host/Payload/Gnoix.app/Frameworks/Kingfisher.framework/Kingfisher
+          mkdir -p vendor
+          git clone --depth 1 --branch 8.5.0 https://github.com/onevcat/Kingfisher vendor/Kingfisher             || { echo "tag 8.5.0 拉取失败，退回默认分支"; git clone --depth 1 https://github.com/onevcat/Kingfisher vendor/Kingfisher; }
+          echo "--- 版本确认 ---"
+          grep -m1 '"version"' vendor/Kingfisher/Package.swift || true
+          ls vendor/Kingfisher/Sources | head
+          test -d vendor/Kingfisher/Sources
 
       - name: 生成工程
         run: |
@@ -100,8 +104,8 @@ jobs:
           mkdir -p "$APP/Frameworks"
           echo "→ 拷入 VideoPlugin.framework（含 SwiftSoup/Kanna/SnapKit）"
           cp -R staging/video/VideoPlugin.framework "$APP/Frameworks/"
-          echo "→ 拷入宿主提供的 Kingfisher.framework"
-          cp -R staging/host/Payload/Gnoix.app/Frameworks/Kingfisher.framework "$APP/Frameworks/"
+          # Kingfisher 由 Xcode 自己内嵌（framework target + embed: true），这里不再覆盖，
+          # 否则会出现两份 Kingfisher 的 Swift 类型元数据。
 
           echo "--- Frameworks 最终内容 ---"
           find "$APP/Frameworks" -maxdepth 2 -name "*.framework" -o -maxdepth 1 -type f | sort
@@ -186,6 +190,11 @@ jobs:
 
       - name: 安装 XcodeGen
         run: brew install xcodegen
+
+      - name: 拉取 Kingfisher 8.5.0 源码
+        run: |
+          mkdir -p vendor
+          git clone --depth 1 --branch 8.5.0 https://github.com/onevcat/Kingfisher vendor/Kingfisher             || git clone --depth 1 https://github.com/onevcat/Kingfisher vendor/Kingfisher
 
       - name: 生成并构建模拟器版
         run: |

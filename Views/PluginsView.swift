@@ -111,12 +111,23 @@ struct PluginsView: View {
 
     // MARK: 概览
 
+    private var loadedCount: Int {
+        store.plugins.reduce(0) { $0 + ($1.state.isLoaded ? 1 : 0) }
+    }
+
+    private var failedCount: Int {
+        store.plugins.reduce(0) { partial, record in
+            if case .failed = record.state { return partial + 1 }
+            return partial
+        }
+    }
+
     private var summarySection: some View {
         Section {
             HStack {
-                StatBadge(title: "已加载", value: "\(store.plugins.filter { $0.state.isLoaded }.count)", tint: .green)
+                StatBadge(title: "已加载", value: "\(loadedCount)", tint: .green)
                 Divider()
-                StatBadge(title: "失败", value: "\(store.plugins.filter { if case .failed = $0.state { return true }; return false }.count)", tint: .red)
+                StatBadge(title: "失败", value: "\(failedCount)", tint: .red)
                 Divider()
                 StatBadge(title: "模块", value: "\(app.moduleIDs.count)", tint: .accentColor)
             }

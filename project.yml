@@ -14,6 +14,36 @@ settings:
 
 targets:
   # ═══════════════════════════════════════════════════════════════════
+  # Kingfisher —— 必须自己按 8.5.0 源码编成动态 framework
+  #
+  # 为什么不用官方 IPA 里那个现成的：
+  #   它只有二进制，没有 Modules/Kingfisher.swiftmodule，`import Kingfisher` 编不过；
+  #   而契约层的 AutoDecryptImageProcessor 公开遵循 Kingfisher 的 ImageProcessor
+  #   协议，VideoPlugin 又引用这个类型 10 次 —— 编译期和运行期必须是同一份。
+  #
+  # 为什么不用 SPM：
+  #   SPM 产物会被静态链进 GnoixPluginKit，运行时就不存在
+  #   @rpath/Kingfisher.framework/Kingfisher 这个路径，VideoPlugin 的 dlopen 会失败。
+  #   编成 framework target 才能真正落盘到 Frameworks/Kingfisher.framework。
+  #
+  # 源码在 CI 里按 tag 8.5.0 克隆到 vendor/Kingfisher（官方 IPA 里那份就是 8.5.0）。
+  # ═══════════════════════════════════════════════════════════════════
+  Kingfisher:
+    type: framework
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: vendor/Kingfisher/Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.cocoapods.Kingfisher
+        PRODUCT_MODULE_NAME: Kingfisher
+        BUILD_LIBRARY_FOR_DISTRIBUTION: "YES"
+        DEFINES_MODULE: "YES"
+        SKIP_INSTALL: "NO"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+
+  # ═══════════════════════════════════════════════════════════════════
   # GnoixPluginKit —— 名字必须一字不差
   #
   # 官方 VideoPlugin / MusicPlugin 的 LC_LOAD_DYLIB 里写的是：
@@ -31,6 +61,11 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: GnoixPluginKit
+    dependencies:
+      # 只链接，不内嵌：让宿主统一嵌一份，避免出现两份 Kingfisher 的 Swift 类型元数据
+      - target: Kingfisher
+        embed: false
+        link: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: cn.oily.gnoix.pluginkit
@@ -54,6 +89,9 @@ targets:
         buildPhase: resources
     dependencies:
       - target: GnoixPluginKit
+        embed: true
+        codeSign: true
+      - target: Kingfisher
         embed: true
         codeSign: true
     settings:

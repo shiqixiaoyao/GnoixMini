@@ -129,6 +129,7 @@ final class PluginStore: ObservableObject {
 
     // MARK: - 扫描 + 加载
 
+    @MainActor
     func reloadAll() {
         plugins.removeAll()
         loadedCount = 0
@@ -220,6 +221,7 @@ final class PluginStore: ObservableObject {
 
     // MARK: - 单插件加载
 
+    @MainActor
     private func load(_ record: PluginRecord) {
         record.state = .pending
         record.timeline.removeAll()
@@ -307,6 +309,7 @@ final class PluginStore: ObservableObject {
         return nil
     }
 
+    @MainActor
     private func registerEntryClass(_ record: PluginRecord) -> Bool {
         guard let anyClass = NSClassFromString(record.entryClass) else {
             record.state = .failed("dlopen 成功但找不到类 \(record.entryClass)")
@@ -398,6 +401,7 @@ final class PluginStore: ObservableObject {
         )
     }
 
+    @MainActor
     func uninstall(_ record: PluginRecord) throws {
         guard record.origin == .installed else { return }
         if let h = handles.removeValue(forKey: record.id) {
