@@ -199,13 +199,18 @@ jobs:
         run: |
           set -euo pipefail
           TAG="build-${GITHUB_RUN_NUMBER}"
+          # 注意：这里绝对不要写 $(xcodebuild -version | head -1)。
+          # head 读一行就关管道，xcodebuild 写 stdout 时收到 SIGPIPE，
+          # 它内部会抛 NSFileHandleOperationException 直接 abort（exit 134），
+          # 把整个"发布 Release"步骤带崩——而前面的构建其实全绿。
+          XCODE_VER=$(xcodebuild -version 2>/dev/null | sed -n '1p')
           NOTES="GnoixMini 微内核宿主 v2.0.0
           - 契约层：GnoixPluginKit（vendor 自 oilycn/Gnoix，apiVersion=1）
           - 自带插件：GnoixSamplePlugin（源码在 Plugins/SamplePlugin，走完整 dlopen 链路）
           - 不再内嵌官方 VideoPlugin：其嵌套 framework 无法被侧载工具签名，会在启动 dlopen 时被内核 SIGKILL，表现即闪退
           - 启动编排移入 AppState.init；插件按 GnoixPluginAutoLoad 决定是否自动加载
           - 新增 dlopen 崩溃隔离与 Documents/crash.log
-          - 构建：$(xcodebuild -version | head -1)"
+          - 构建：${XCODE_VER}"
           gh release create "$TAG" "$APP_NAME-unsigned.ipa" \
             --title "GnoixMini $TAG" \
             --notes "$NOTES" || true
