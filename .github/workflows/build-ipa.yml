@@ -126,6 +126,29 @@ jobs:
           echo "--- rpath 检查 ---"
           otool -l "$APP/$APP_NAME" | grep -A2 LC_RPATH | grep path || true
 
+          # ───────────────────────────────────────────────────────────
+          # ABI 检查：把「插件需要的符号」和「我们编出来的符号」对一遍。
+          # 这一步能在装到手机之前就回答最关键的问题——
+          # 我们自己编的 GnoixPluginKit / Kingfisher 到底能不能满足官方 VideoPlugin。
+          # ───────────────────────────────────────────────────────────
+          check_abi() {
+            local plugin="$1" dep="$2" label="$3"
+            echo "=== ABI 检查：${label} ==="
+            nm -u "$plugin" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | grep -E "$label" | sort -u > /tmp/need.txt || true
+            nm -gU "$dep" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | sort -u > /tmp/have.txt || true
+            echo "需要 $(wc -l < /tmp/need.txt) 个符号，提供 $(wc -l < /tmp/have.txt) 个"
+            comm -23 /tmp/need.txt /tmp/have.txt > /tmp/missing.txt || true
+            local n
+            n=$(wc -l < /tmp/missing.txt)
+            echo "缺失 $n 个"
+            if [ "$n" -gt 0 ]; then
+              echo "--- 缺失样例 ---"
+              head -25 /tmp/missing.txt
+            fi
+          }
+          check_abi "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"                     "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit"                     "GnoixPluginKit"
+          check_abi "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"                     "$APP/Frameworks/Kingfisher.framework/Kingfisher"                     "Kingfisher"
+
           rm -rf Payload "$APP_NAME-unsigned.ipa"
           mkdir Payload
           cp -R "$APP" Payload/
