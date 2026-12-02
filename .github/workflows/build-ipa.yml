@@ -1,0 +1,228 @@
+name: build-ipa
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "ci-log.txt"
+      - "ci-status.txt"
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: GnoixMini
+  BUNDLE_ID: com.shiqixiaoyao.gnoixmini
+  # 官方插件渠道（公开直链，不需要鉴权）
+  PLUGIN_URL: https://update.gnoix.com/plugins/VideoPlugin.gnoixplugin
+  HOST_IPA: https://update.gnoix.com/Gnoix_latest.ipa
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        run: |
+          ls -d /Applications/Xcode*.app || true
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XC" ]; then XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); fi
+          echo "使用 $XC"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      # ─────────────────────────────────────────────────────────────
+      # 插件准备：把官方 .gnoixplugin 拆成 framework，连同它的私有依赖
+      # 一起放进 staging/，构建完再塞进 .app/Frameworks/
+      #
+      # 为什么要塞进包里而不是运行时从 Documents 加载：
+      # 沙盒 Documents 里的二进制没有签名，iOS 会拒绝 dlopen。
+      # 官方靠内置 ZSign 重签解决；本工程走另一条路——让插件跟着
+      # 主包一起被侧载工具签名，这样 dyld 校验能过。
+      # ─────────────────────────────────────────────────────────────
+      - name: 下载并展开官方插件
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+          cd staging
+          echo "→ 下载 VideoPlugin"
+          curl -fsSL --retry 3 -o VideoPlugin.zip "$PLUGIN_URL"
+          ls -lh VideoPlugin.zip
+          unzip -q VideoPlugin.zip -d video
+          echo "--- 插件包内容 ---"
+          find video -maxdepth 3 | head -30
+          test -f video/manifest.json
+          cat video/manifest.json
+          test -d video/VideoPlugin.framework
+
+      - name: 从官方宿主提取 Kingfisher（插件依赖但没自带）
+        run: |
+          set -euo pipefail
+          cd staging
+          echo "→ 下载官方宿主，只为取 Kingfisher.framework"
+          curl -fsSL --retry 3 -o Gnoix.ipa "$HOST_IPA"
+          unzip -q -o Gnoix.ipa "Payload/Gnoix.app/Frameworks/Kingfisher.framework/*" -d host
+          ls -R host/Payload/Gnoix.app/Frameworks/Kingfisher.framework | head -20
+          test -f host/Payload/Gnoix.app/Frameworks/Kingfisher.framework/Kingfisher
+
+      - name: 生成工程
+        run: |
+          xcodegen generate
+          ls -d *.xcodeproj
+
+      - name: 构建（未签名 Release）
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project GnoixMini.xcodeproj \
+            -scheme GnoixMini \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | tail -80
+
+      - name: 装入插件并打包 IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/$APP_NAME.app"
+          test -d "$APP" || { echo "构建产物不存在"; exit 1; }
+
+          mkdir -p "$APP/Frameworks"
+          echo "→ 拷入 VideoPlugin.framework（含 SwiftSoup/Kanna/SnapKit）"
+          cp -R staging/video/VideoPlugin.framework "$APP/Frameworks/"
+          echo "→ 拷入宿主提供的 Kingfisher.framework"
+          cp -R staging/host/Payload/Gnoix.app/Frameworks/Kingfisher.framework "$APP/Frameworks/"
+
+          echo "--- Frameworks 最终内容 ---"
+          find "$APP/Frameworks" -maxdepth 2 -name "*.framework" -o -maxdepth 1 -type f | sort
+
+          echo "--- 校验关键文件 ---"
+          test -f "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit" || { echo "缺 GnoixPluginKit"; exit 1; }
+          test -f "$APP/Frameworks/VideoPlugin.framework/VideoPlugin" || { echo "缺 VideoPlugin"; exit 1; }
+          test -f "$APP/Frameworks/Kingfisher.framework/Kingfisher" || { echo "缺 Kingfisher"; exit 1; }
+
+          echo "--- 可执行位 ---"
+          for b in "$APP/$APP_NAME" \
+                   "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit" \
+                   "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"; do
+            chmod 755 "$b"
+            ls -l "$b"
+          done
+
+          echo "--- rpath 检查 ---"
+          otool -l "$APP/$APP_NAME" | grep -A2 LC_RPATH | grep path || true
+
+          rm -rf Payload "$APP_NAME-unsigned.ipa"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "$APP_NAME-unsigned.ipa" Payload
+          ls -lh "$APP_NAME-unsigned.ipa"
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-ipa
+          path: ${{ env.APP_NAME }}-unsigned.ipa
+          retention-days: 14
+
+      - name: 发布 Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          NOTES="GnoixMini 微内核宿主
+          - 契约层：GnoixPluginKit（vendor 自 oilycn/Gnoix，apiVersion=1）
+          - 内嵌官方 VideoPlugin $(cat staging/video/manifest.json | tr -d '\n' | head -c 120)
+          - 构建：$(xcodebuild -version | head -1)"
+          gh release create "$TAG" "$APP_NAME-unsigned.ipa" \
+            --title "GnoixMini $TAG" \
+            --notes "$NOTES" || true
+
+      - name: 失败时回写日志
+        if: failure()
+        run: |
+          {
+            echo "构建失败 run=$GITHUB_RUN_NUMBER"
+            echo "====== 编译错误 ======"
+            grep -nE "error:|BUILD FAILED|error :" build.log | head -60 || true
+            echo "====== 尾部 ======"
+            tail -60 build.log || true
+          } > ci-log.txt
+          git config user.name "ci"
+          git config user.email "ci@users.noreply.github.com"
+          git add -f ci-log.txt
+          git commit -m "ci: 失败日志 run=$GITHUB_RUN_NUMBER [skip ci]" || true
+          git push || true
+
+  # ───────────────────────────────────────────────────────────────
+  # 模拟器冒烟：只在手动触发时跑。
+  # 注意：VideoPlugin 是设备版 arm64，模拟器里 dlopen 一定失败——
+  # 这不是 bug，是预期。冒烟只验「宿主本身能起、能走完启动编排」。
+  # ───────────────────────────────────────────────────────────────
+  smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 选择 Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XC" ]; then XC=$(ls -d /Applications/Xcode*.app | sort -V | tail -1); fi
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: 安装 XcodeGen
+        run: brew install xcodegen
+
+      - name: 生成并构建模拟器版
+        run: |
+          set -o pipefail
+          xcodegen generate
+          xcodebuild -project GnoixMini.xcodeproj -scheme GnoixMini \
+            -configuration Debug -sdk iphonesimulator \
+            -destination 'platform=iOS Simulator,name=iPhone 16' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee sim-build.log | tail -40
+
+      - name: 启动并检查存活
+        run: |
+          set -uo pipefail
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "device=$DEV"
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b
+          APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
+          echo "app=$APP"
+          xcrun simctl install "$DEV" "$APP"
+          xcrun simctl launch "$DEV" "$BUNDLE_ID"
+          sleep 12
+
+          echo "=== 存活检查 ==="
+          xcrun simctl spawn "$DEV" launchctl list | grep -i gnoixmini || echo "NOT RUNNING"
+
+          echo "=== 启动打点 ==="
+          DATA=$(xcrun simctl get_app_container "$DEV" "$BUNDLE_ID" data)
+          echo "data=$DATA"
+          cat "$DATA/Documents/launch.phase.txt" 2>/dev/null || echo "phase file missing"
+
+      - name: 收集崩溃日志
+        if: failure()
+        run: |
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -5
+          for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3); do
+            echo "=== $f"; head -80 "$f"; done
+          xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process CONTAINS "GnoixMini"' 2>/dev/null | tail -60

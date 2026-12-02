@@ -1,0 +1,19 @@
+# XcodeGen 生成物
+*.xcodeproj
+
+# 构建产物
+build/
+DerivedData/
+*.ipa
+Payload/
+staging/
+*.xcworkspace
+
+# CI 回写
+ci-log.txt
+ci-status.txt
+build.log
+sim-build.log
+
+# macOS
+.DS_Store
