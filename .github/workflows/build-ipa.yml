@@ -115,6 +115,17 @@ jobs:
           test -f "$APP/Frameworks/VideoPlugin.framework/VideoPlugin" || { echo "缺 VideoPlugin"; exit 1; }
           test -f "$APP/Frameworks/Kingfisher.framework/Kingfisher" || { echo "缺 Kingfisher"; exit 1; }
 
+          # framework 缺 Info.plist 会让 installd 直接拒绝安装，
+          # 而且报错信息藏得很深（Failed to load Info.plist from bundle）。提前拦。
+          echo "--- framework Info.plist 完整性 ---"
+          for fw in "$APP/Frameworks"/*.framework; do
+            if [ -f "$fw/Info.plist" ]; then
+              echo "OK      $(basename "$fw")"
+            else
+              echo "MISSING $(basename "$fw")/Info.plist"; exit 1
+            fi
+          done
+
           echo "--- 可执行位 ---"
           for b in "$APP/$APP_NAME" \
                    "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit" \

@@ -61,6 +61,19 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: GnoixPluginKit
+    # framework 也必须有 Info.plist，否则 installd 直接拒绝安装：
+    #   "Failed to load Info.plist from bundle at path .../GnoixPluginKit.framework"
+    # 放在 Config/ 而不是源码目录里，避免被当成资源重复打包。
+    info:
+      path: Config/GnoixPluginKit-Info.plist
+      properties:
+        CFBundleIdentifier: cn.oily.gnoix.pluginkit
+        CFBundleName: GnoixPluginKit
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        CFBundlePackageType: FMWK
+        MinimumOSVersion: "16.0"
+        UIDeviceFamily: [1, 2]
     dependencies:
       # 只链接，不内嵌：让宿主统一嵌一份，避免出现两份 Kingfisher 的 Swift 类型元数据
       - target: Kingfisher
