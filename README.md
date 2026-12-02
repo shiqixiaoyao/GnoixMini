@@ -186,12 +186,21 @@ AltStore / SideStore 格式，顶层是 `apps[]`，每个 app 带 `versions[]`�
 
 推到 `main` 即触发 GitHub Actions：
 
-1. 钉 Xcode 16.x
+1. 钉 Xcode 16.x / 16.4
 2. 下载官方 `VideoPlugin.gnoixplugin`，解出 framework
-3. 从官方 `Gnoix_latest.ipa` 取出 `Kingfisher.framework`
+3. 克隆 Kingfisher `8.5.0` 源码（官方 IPA 里那份就是 8.5.0），编成动态 framework
 4. XcodeGen 生成工程 → 编 Release（未签名）
-5. 把插件与 Kingfisher 拷进 `.app/Frameworks/`
-6. 打 IPA → 挂 Release
+5. 把 VideoPlugin 拷进 `.app/Frameworks/`
+6. 校验：framework 的 Info.plist 是否齐、可执行位、rpath、**ABI 符号**
+7. 打 IPA → 挂 Release
+
+第 6 步的 ABI 校验会在装手机之前就回答最关键的问题：我们自己编的
+`GnoixPluginKit` 和 `Kingfisher` 能不能满足官方 `VideoPlugin` 的符号期望。
+实测结果：VideoPlugin 需要的 **122 个 `GnoixPluginKit` 符号、46 个 `Kingfisher` 符号，全部命中，缺失 0**。
+
+注意 `AutoDecryptImageProcessor` 对 `Kingfisher.ImageProcessor` 的一致性描述符
+符号名是 `_$s14GnoixPluginKit25AutoDecryptImageProcessorV10Kingfisher0fG0AAMc` ——
+两个模块名都出现在里面，按子串 grep 会误判成 Kingfisher 缺失，实际由 `GnoixPluginKit` 导出。
 
 ```bash
 # 本机有 Mac 时
