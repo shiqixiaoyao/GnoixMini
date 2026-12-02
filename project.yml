@@ -91,6 +91,61 @@ targets:
         OTHER_LDFLAGS: "-lz -llzma -lbz2"
         CLANG_ENABLE_MODULES: "YES"
 
+  # ═══════════════════════════════════════════════════════════════════
+  # GnoixSamplePlugin —— 自带插件，用来验证七步加载链真的能跑通
+  #
+  # 和官方 VideoPlugin 走完全相同的加载路径（Bundle/Frameworks 下的
+  # .framework，靠 Info.plist 的 GnoixPluginID 被识别，dlopen 后 +register）。
+  # 区别只有两点，都是刻意的：
+  #   1. 源码在本仓库里，跟着 App 一起编译、一起签名，不存在「签名对不上
+  #      导致 dlopen 被内核杀掉」的问题；
+  #   2. 它不依赖 Kingfisher/SnapKit 这些私有 framework，依赖树只有一层。
+  #
+  # 为什么要 link: false —— 插件不参与宿主链接，宿主二进制里没有它的
+  # LC_LOAD_DYLIB，所以只能靠运行时 dlopen 进来。这样插件页展示的
+  # 「第 6 步 dlopen」才是真的在执行，而不是 dyld 启动时顺手加载好的。
+  # ═══════════════════════════════════════════════════════════════════
+  GnoixSamplePlugin:
+    type: framework
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Plugins/SamplePlugin
+    info:
+      path: Config/GnoixSamplePlugin-Info.plist
+      properties:
+        CFBundleIdentifier: cn.shiqixiaoyao.gnoix.sampleplugin
+        CFBundleName: GnoixSamplePlugin
+        CFBundleShortVersionString: "1.0.0"
+        CFBundleVersion: "1"
+        CFBundlePackageType: FMWK
+        MinimumOSVersion: "16.0"
+        UIDeviceFamily: [1, 2]
+        # 插件清单写在 Info.plist 里（.gnoixplugin 用的是 manifest.json）
+        GnoixPluginID: sample
+        GnoixPluginName: 示例插件
+        GnoixPluginAPIVersion: 1
+        GnoixPluginEntryClass: GnoixSamplePlugin
+        # 只有写 true 的插件才会被宿主在启动时自动 dlopen。
+        # 第三方插件一律不自动加载 —— 见 PluginLoader 里的崩溃隔离说明。
+        GnoixPluginAutoLoad: true
+    dependencies:
+      - target: GnoixPluginKit
+        embed: false
+        link: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cn.shiqixiaoyao.gnoix.sampleplugin
+        PRODUCT_MODULE_NAME: GnoixSamplePlugin
+        DEFINES_MODULE: "YES"
+        SKIP_INSTALL: "NO"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        # 注意这里刻意不加 -Wl,-u,_OBJC_CLASS_$_GnoixSamplePlugin 之类的钉子：
+        # Swift 类的 ObjC 元数据挂在 __objc_classlist / __swift5_types 上，
+        # 链接器把它们当活根，-dead_strip 不会剥掉。-all_load / -ObjC 那一套
+        # 是给静态库里的 ObjC category 用的，这里用不上。
+        # 兜底交给 CI：会在产物上 nm 一遍，确认 _OBJC_CLASS_$_GnoixSamplePlugin 还在。
+
   GnoixMini:
     type: application
     platform: iOS
@@ -107,24 +162,28 @@ targets:
       - target: Kingfisher
         embed: true
         codeSign: true
+      # 插件只内嵌、不链接：宿主二进制里不该出现它的 LC_LOAD_DYLIB，
+      # 否则 dyld 会在启动时把它连进来，「运行时 dlopen」这件事就假了。
+      - target: GnoixSamplePlugin
+        embed: true
+        codeSign: true
+        link: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.shiqixiaoyao.gnoixmini
-        MARKETING_VERSION: "1.0.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "2"
         TARGETED_DEVICE_FAMILY: "1,2"
-        # 内嵌插件 VideoPlugin.framework 自带私有依赖放在
-        #   VideoPlugin.framework/Frameworks/
+        # 内嵌插件如果自带私有依赖，会放在 <Plugin>.framework/Frameworks/ 下，
         # 这些 @rpath/xxx.framework 依赖要靠可执行文件的 rpath 才能解析到。
-        # dlopen 时的 @rpath 解析会用到「主可执行文件」的 LC_RPATH，
-        # 所以把插件私有依赖目录也加进来。
-        OTHER_LDFLAGS: "-Wl,-rpath,@executable_path/Frameworks -Wl,-rpath,@executable_path/Frameworks/VideoPlugin.framework/Frameworks"
+        # dlopen 时的 @rpath 解析用的是「主可执行文件」的 LC_RPATH。
+        OTHER_LDFLAGS: "-Wl,-rpath,@executable_path/Frameworks"
     info:
       path: GnoixMini/Info.plist
       properties:
         CFBundleDisplayName: GnoixMini
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "2.0.0"
+        CFBundleVersion: "2"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIFileSharingEnabled: true
@@ -145,6 +204,7 @@ schemes:
       targets:
         GnoixMini: all
         GnoixPluginKit: all
+        GnoixSamplePlugin: all
     run:
       config: Debug
     archive:

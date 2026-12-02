@@ -24,6 +24,16 @@ struct LogsView: View {
         NavigationStack {
             List {
                 Section {
+                    NavigationLink {
+                        CrashLogView()
+                    } label: {
+                        Label("崩溃现场（Documents/crash.log）", systemImage: "waveform.path.ecg")
+                    }
+                } footer: {
+                    Text("未捕获异常与 SIGSEGV/ABRT/BUS/ILL 会写在这里。SIGKILL（签名校验失败、看门狗、内存超限）抓不到，那种情况只能靠插件页的加载时间线判断。")
+                }
+
+                Section {
                     Picker("级别", selection: $minLevel) {
                         Text("全部").tag(GnoixLogLevel.info)
                         Text("警告以上").tag(GnoixLogLevel.warn)
@@ -102,4 +112,53 @@ struct ShareSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 崩溃现场
+
+/// 直读 Documents/crash.log。
+/// 真机闪退后重新打开 App，这里就是唯一能看到死因的地方。
+struct CrashLogView: View {
+    @State private var text: String = ""
+    @State private var showShare = false
+
+    var body: some View {
+        ScrollView {
+            Text(text.isEmpty ? "还没有崩溃记录。\n\n这通常意味着：进程是被 SIGKILL 带走的（签名校验失败 / 看门狗 / 内存超限），那种死法不给任何写文件的机会。" : text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+        }
+        .navigationTitle("崩溃现场")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        text = CrashTrap.contents()
+                    } label: {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        showShare = true
+                    } label: {
+                        Label("导出", systemImage: "square.and.arrow.up")
+                    }
+                    Button(role: .destructive) {
+                        CrashTrap.clear()
+                        text = ""
+                    } label: {
+                        Label("清空", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+            }
+        }
+        .sheet(isPresented: $showShare) {
+            ShareSheet(text: text)
+        }
+        .onAppear { text = CrashTrap.contents() }
+    }
 }

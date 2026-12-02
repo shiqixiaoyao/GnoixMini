@@ -15,9 +15,7 @@ permissions:
 env:
   APP_NAME: GnoixMini
   BUNDLE_ID: com.shiqixiaoyao.gnoixmini
-  # 官方插件渠道（公开直链，不需要鉴权）
-  PLUGIN_URL: https://update.gnoix.com/plugins/VideoPlugin.gnoixplugin
-  HOST_IPA: https://update.gnoix.com/Gnoix_latest.ipa
+  PLUGIN_NAME: GnoixSamplePlugin
 
 jobs:
   build:
@@ -39,31 +37,24 @@ jobs:
         run: brew install xcodegen
 
       # ─────────────────────────────────────────────────────────────
-      # 插件准备：把官方 .gnoixplugin 拆成 framework，连同它的私有依赖
-      # 一起放进 staging/，构建完再塞进 .app/Frameworks/
+      # 为什么不再内嵌官方 VideoPlugin
       #
-      # 为什么要塞进包里而不是运行时从 Documents 加载：
-      # 沙盒 Documents 里的二进制没有签名，iOS 会拒绝 dlopen。
-      # 官方靠内置 ZSign 重签解决；本工程走另一条路——让插件跟着
-      # 主包一起被侧载工具签名，这样 dyld 校验能过。
+      # v1 的做法是构建完之后把 VideoPlugin.framework 拷进
+      # .app/Frameworks/。它在 Info.plist 里带 GnoixPluginID，于是宿主
+      # 启动扫描时会把它扫出来并 dlopen。问题是它自己还内嵌了一层
+      #   VideoPlugin.framework/Frameworks/{Kanna,SnapKit,SwiftSoup}.framework
+      # 侧载工具（SideStore / Sideloadly）只会递归签 .app 下第一层的
+      # frameworks，这种「框架里的框架」不是签名主体。dyld 在 dlopen 里
+      # 加载未签名镜像时，内核直接 SIGKILL —— App 连一句异常都收不到，
+      # 表现就是点开图标立刻闪退。
+      #
+      # 所以 v2 的规则很简单：不在启动路径上放任何不是自己编译的二进制。
+      # 官方插件仍然可以装，但改成手动加载，并有崩溃隔离保护
+      # （见 Host/PluginLoader.swift 的 crash guard）。
       # ─────────────────────────────────────────────────────────────
-      - name: 下载并展开官方插件
-        run: |
-          set -euo pipefail
-          mkdir -p staging
-          cd staging
-          echo "→ 下载 VideoPlugin"
-          curl -fsSL --retry 3 -o VideoPlugin.zip "$PLUGIN_URL"
-          ls -lh VideoPlugin.zip
-          unzip -q VideoPlugin.zip -d video
-          echo "--- 插件包内容 ---"
-          find video -maxdepth 3 | head -30
-          test -f video/manifest.json
-          cat video/manifest.json
-          test -d video/VideoPlugin.framework
 
       # 契约层的 AutoDecryptImageProcessor 公开遵循 Kingfisher 的 ImageProcessor，
-      # VideoPlugin 又引用这个类型 10 次 —— 编译期和运行期必须是同一份 Kingfisher。
+      # 官方插件又引用这个类型 —— 编译期和运行期必须是同一份 Kingfisher。
       # 官方 IPA 里那份只有二进制、没有 .swiftmodule，没法 import，
       # 所以按官方版本号（8.5.0）拉源码自己编成动态 framework。
       - name: 拉取 Kingfisher 8.5.0 源码
@@ -95,29 +86,35 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee build.log | tail -80
 
-      - name: 装入插件并打包 IPA
+      - name: 校验产物并打包 IPA
         run: |
           set -euo pipefail
           APP="build/Build/Products/Release-iphoneos/$APP_NAME.app"
           test -d "$APP" || { echo "构建产物不存在"; exit 1; }
 
           mkdir -p "$APP/Frameworks"
-          echo "→ 拷入 VideoPlugin.framework（含 SwiftSoup/Kanna/SnapKit）"
-          cp -R staging/video/VideoPlugin.framework "$APP/Frameworks/"
-          # Kingfisher 由 Xcode 自己内嵌（framework target + embed: true），这里不再覆盖，
-          # 否则会出现两份 Kingfisher 的 Swift 类型元数据。
+
+          # 插件理论上由 Embed Frameworks 阶段带出来（link:false + embed:true）。
+          # 万一 XcodeGen 没生成那个 phase，手动补一份 —— 侧载工具会给它重新签名，
+          # 而且它不在宿主的 LC_LOAD_DYLIB 里，补进去不影响宿主启动。
+          if [ ! -d "$APP/Frameworks/$PLUGIN_NAME.framework" ]; then
+            echo "→ Embed phase 没带出插件，从产物目录手动拷入"
+            cp -R "build/Build/Products/Release-iphoneos/$PLUGIN_NAME.framework" "$APP/Frameworks/"
+          fi
 
           echo "--- Frameworks 最终内容 ---"
-          find "$APP/Frameworks" -maxdepth 2 -name "*.framework" -o -maxdepth 1 -type f | sort
+          ls -1 "$APP/Frameworks"
 
-          echo "--- 校验关键文件 ---"
-          test -f "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit" || { echo "缺 GnoixPluginKit"; exit 1; }
-          test -f "$APP/Frameworks/VideoPlugin.framework/VideoPlugin" || { echo "缺 VideoPlugin"; exit 1; }
-          test -f "$APP/Frameworks/Kingfisher.framework/Kingfisher" || { echo "缺 Kingfisher"; exit 1; }
+          echo "--- 关键文件校验 ---"
+          test -f "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit"    || { echo "缺 GnoixPluginKit"; exit 1; }
+          test -f "$APP/Frameworks/Kingfisher.framework/Kingfisher"            || { echo "缺 Kingfisher"; exit 1; }
+          test -f "$APP/Frameworks/$PLUGIN_NAME.framework/$PLUGIN_NAME"        || { echo "缺 $PLUGIN_NAME"; exit 1; }
+          # 官方插件绝不能出现在包里，出现即意味着启动路径又混进了第三方二进制
+          test ! -e "$APP/Frameworks/VideoPlugin.framework"                    || { echo "VideoPlugin 不该被打包"; exit 1; }
 
-          # framework 缺 Info.plist 会让 installd 直接拒绝安装，
-          # 而且报错信息藏得很深（Failed to load Info.plist from bundle）。提前拦。
           echo "--- framework Info.plist 完整性 ---"
+          # framework 缺 Info.plist 会让 installd 直接拒绝安装，报错信息还很隐蔽
+          # （Failed to load Info.plist from bundle）。提前拦。
           for fw in "$APP/Frameworks"/*.framework; do
             if [ -f "$fw/Info.plist" ]; then
               echo "OK      $(basename "$fw")"
@@ -126,26 +123,43 @@ jobs:
             fi
           done
 
+          echo "--- 插件清单键位 ---"
+          /usr/libexec/PlistBuddy -c "Print :GnoixPluginID"         "$APP/Frameworks/$PLUGIN_NAME.framework/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :GnoixPluginEntryClass" "$APP/Frameworks/$PLUGIN_NAME.framework/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :GnoixPluginAutoLoad"   "$APP/Frameworks/$PLUGIN_NAME.framework/Info.plist"
+
           echo "--- 可执行位 ---"
           for b in "$APP/$APP_NAME" \
                    "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit" \
-                   "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"; do
+                   "$APP/Frameworks/$PLUGIN_NAME.framework/$PLUGIN_NAME"; do
             chmod 755 "$b"
             ls -l "$b"
           done
 
-          echo "--- rpath 检查 ---"
+          echo "--- 宿主 rpath ---"
           otool -l "$APP/$APP_NAME" | grep -A2 LC_RPATH | grep path || true
 
           # ───────────────────────────────────────────────────────────
-          # ABI 检查：把「插件需要的符号」和「我们编出来的符号」对一遍。
-          # 这一步能在装到手机之前就回答最关键的问题——
-          # 我们自己编的 GnoixPluginKit / Kingfisher 到底能不能满足官方 VideoPlugin。
+          # 这条断言是整套设计的核心：插件不能出现在宿主的 LC_LOAD_DYLIB 里。
+          # 一旦出现，说明它是 dyld 在启动时连进来的，「运行时 dlopen」
+          # 这件事就不成立了，插件页展示的六步也就是假的。
           # ───────────────────────────────────────────────────────────
+          echo "--- 插件必须只靠 dlopen 进来 ---"
+          if otool -L "$APP/$APP_NAME" | grep -q "$PLUGIN_NAME.framework"; then
+            echo "错误：宿主二进制直接链接了 $PLUGIN_NAME，dlopen 链路已被绕过"
+            otool -L "$APP/$APP_NAME"
+            exit 1
+          fi
+          echo "OK：宿主未链接插件，只能通过 dlopen 加载"
+
+          echo "--- 插件依赖 ---"
+          otool -L "$APP/Frameworks/$PLUGIN_NAME.framework/$PLUGIN_NAME" | sed -n '2,12p'
+
+          # ABI 检查：插件需要的符号，契约层到底给没给。
           check_abi() {
             local plugin="$1" dep="$2" label="$3"
             echo "=== ABI 检查：${label} ==="
-            # 注意：Swift 的协议一致性描述符符号名里会同时出现两个模块名
+            # Swift 的协议一致性描述符符号名里会同时出现两个模块名
             # （如 _$s14GnoixPluginKit25AutoDecryptImageProcessorV10Kingfisher0fG0AAMc），
             # 查 Kingfisher 时必须把 GnoixPluginKit 的排掉，否则会误报缺失。
             nm -u "$plugin" 2>/dev/null | awk '{print $NF}'               | sed 's/^_//' | grep -E "$label"               | { if [ "$label" = "Kingfisher" ]; then grep -v "GnoixPluginKit"; else cat; fi; }               | sort -u > /tmp/need.txt || true
@@ -158,10 +172,13 @@ jobs:
             if [ "$n" -gt 0 ]; then
               echo "--- 缺失样例 ---"
               head -25 /tmp/missing.txt
+              exit 1
             fi
           }
-          check_abi "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"                     "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit"                     "GnoixPluginKit"
-          check_abi "$APP/Frameworks/VideoPlugin.framework/VideoPlugin"                     "$APP/Frameworks/Kingfisher.framework/Kingfisher"                     "Kingfisher"
+          check_abi "$APP/Frameworks/$PLUGIN_NAME.framework/$PLUGIN_NAME"                     "$APP/Frameworks/GnoixPluginKit.framework/GnoixPluginKit"                     "GnoixPluginKit"
+
+          echo "--- 入口类符号是否还在（-dead_strip 会不会把 @objc 类剥掉）---"
+          nm -gU "$APP/Frameworks/$PLUGIN_NAME.framework/$PLUGIN_NAME" | grep -i "OBJC_CLASS_\$_GnoixSamplePlugin"             || { echo "入口类符号不见了，NSClassFromString 会返回 nil"; exit 1; }
 
           rm -rf Payload "$APP_NAME-unsigned.ipa"
           mkdir Payload
@@ -182,9 +199,12 @@ jobs:
         run: |
           set -euo pipefail
           TAG="build-${GITHUB_RUN_NUMBER}"
-          NOTES="GnoixMini 微内核宿主
+          NOTES="GnoixMini 微内核宿主 v2.0.0
           - 契约层：GnoixPluginKit（vendor 自 oilycn/Gnoix，apiVersion=1）
-          - 内嵌官方 VideoPlugin $(cat staging/video/manifest.json | tr -d '\n' | head -c 120)
+          - 自带插件：GnoixSamplePlugin（源码在 Plugins/SamplePlugin，走完整 dlopen 链路）
+          - 不再内嵌官方 VideoPlugin：其嵌套 framework 无法被侧载工具签名，会在启动 dlopen 时被内核 SIGKILL，表现即闪退
+          - 启动编排移入 AppState.init；插件按 GnoixPluginAutoLoad 决定是否自动加载
+          - 新增 dlopen 崩溃隔离与 Documents/crash.log
           - 构建：$(xcodebuild -version | head -1)"
           gh release create "$TAG" "$APP_NAME-unsigned.ipa" \
             --title "GnoixMini $TAG" \
@@ -207,9 +227,10 @@ jobs:
           git push || true
 
   # ───────────────────────────────────────────────────────────────
-  # 模拟器冒烟：只在手动触发时跑。
-  # 注意：VideoPlugin 是设备版 arm64，模拟器里 dlopen 一定失败——
-  # 这不是 bug，是预期。冒烟只验「宿主本身能起、能走完启动编排」。
+  # 模拟器冒烟。v2 起这是真的在验加载链路：
+  # GnoixSamplePlugin 会随模拟器包一起编出来，宿主启动时会 dlopen 它，
+  # 所以 launch.phase.txt 的最后一行必须是 boot.done.modules=1。
+  # 只有 0 就说明七步链路断了。
   # ───────────────────────────────────────────────────────────────
   smoke:
     if: github.event_name == 'workflow_dispatch'
@@ -243,7 +264,7 @@ jobs:
             -derivedDataPath build CODE_SIGNING_ALLOWED=NO \
             build 2>&1 | tee sim-build.log | tail -40
 
-      - name: 启动并检查存活
+      - name: 启动并校验插件真的注册进来了
         run: |
           set -uo pipefail
           DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
@@ -252,6 +273,8 @@ jobs:
           xcrun simctl bootstatus "$DEV" -b
           APP=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -1)
           echo "app=$APP"
+          echo "--- 包内框架 ---"
+          ls -1 "$APP/Frameworks"
           xcrun simctl install "$DEV" "$APP"
           xcrun simctl launch "$DEV" "$BUNDLE_ID"
           sleep 12
@@ -261,8 +284,19 @@ jobs:
 
           echo "=== 启动打点 ==="
           DATA=$(xcrun simctl get_app_container "$DEV" "$BUNDLE_ID" data)
-          echo "data=$DATA"
-          cat "$DATA/Documents/launch.phase.txt" 2>/dev/null || echo "phase file missing"
+          PHASE="$DATA/Documents/launch.phase.txt"
+          cat "$PHASE" 2>/dev/null || echo "phase file missing"
+
+          echo "=== 断言：插件必须注册成功 ==="
+          if ! grep -q "boot.done.modules=1" "$PHASE"; then
+            echo "FAIL：模块数为 0，说明 GnoixSamplePlugin 没被 dlopen 或 +register 没生效"
+            xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process CONTAINS "GnoixMini"' 2>/dev/null | tail -60
+            exit 1
+          fi
+          echo "OK：插件链路打通，modules=1"
+
+          echo "=== 崩溃日志 ==="
+          tail -40 "$DATA/Documents/crash.log" 2>/dev/null || echo "无崩溃记录"
 
       - name: 收集崩溃日志
         if: failure()
@@ -271,4 +305,4 @@ jobs:
           ls -t ~/Library/Logs/DiagnosticReports/ 2>/dev/null | head -5
           for f in $(ls -t ~/Library/Logs/DiagnosticReports/*.ips 2>/dev/null | head -3); do
             echo "=== $f"; head -80 "$f"; done
-          xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process CONTAINS "GnoixMini"' 2>/dev/null | tail -60
+          xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process CONTAINS "GnoixMini"' 2>/dev/null | tail -80

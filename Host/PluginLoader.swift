@@ -73,6 +73,12 @@ final class PluginRecord: ObservableObject, Identifiable {
     let id: String
     let rootURL: URL
     let origin: PluginOrigin
+    /// 是否允许宿主在启动时自动 dlopen。
+    ///
+    /// 只有本仓库自己编译、跟着 App 一起签名的插件才配 true。
+    /// 第三方二进制（官方 VideoPlugin 就是）一律 false —— 理由见
+    /// PluginStore.load 顶部的崩溃说明。
+    let autoLoad: Bool
 
     @Published var name: String
     @Published var version: String
@@ -88,13 +94,16 @@ final class PluginRecord: ObservableObject, Identifiable {
     @Published var binarySigned = false
     @Published var moduleIDRegistered: String?
     @Published var timeline: [String] = []
+    /// 上一次加载它时进程直接死了（没走到 dlopen 返回）
+    @Published var quarantined = false
 
-    init(id: String, rootURL: URL, origin: PluginOrigin,
+    init(id: String, rootURL: URL, origin: PluginOrigin, autoLoad: Bool,
          name: String, version: String, apiVersion: Int,
          entryClass: String, binaryPath: String?, author: String?, details: String?) {
         self.id = id
         self.rootURL = rootURL
         self.origin = origin
+        self.autoLoad = autoLoad
         self.name = name
         self.version = version
         self.apiVersion = apiVersion
@@ -144,8 +153,32 @@ final class PluginStore: ObservableObject {
         // 按 id 稳定排序，装配 Tab 时顺序才可复现
         plugins.sort { $0.id < $1.id }
 
+        // 上次启动留下的 guard 标记 = 那个插件把进程带走了。转成「隔离」。
+        for record in plugins where crashGuardTimestamp(record.id) != nil {
+            LogStore.shared.append(
+                "[\(record.id)] 检测到未清除的 dlopen 标记，判定为上次加载时进程崩溃",
+                level: .error, tag: "plugin"
+            )
+            clearCrashGuard(record.id)
+            suspend(record.id)
+        }
+
         for record in plugins {
-            load(record)
+            if isSuspended(record.id) {
+                record.quarantined = true
+                record.state = .skipped("上次加载时进程崩溃，已隔离。可在详情页点「强制重试」")
+                record.step("崩溃隔离：上一次 dlopen 没有返回，进程被系统直接杀掉")
+                continue
+            }
+            if record.autoLoad {
+                load(record)
+            } else {
+                // 第三方二进制不进启动路径。宿主和它的签名主体不是同一个，
+                // iOS 会在 dlopen 阶段核验失败并把整个进程杀掉 —— 这种死法
+                // 在 App 内部一行 catch 都拦不住，唯一可靠的办法是不在启动时碰它。
+                record.state = .pending
+                record.step("等待手动加载：非宿主自编译插件，启动时不自动 dlopen")
+            }
         }
 
         loadedCount = plugins.filter { $0.state.isLoaded }.count
@@ -155,6 +188,45 @@ final class PluginStore: ObservableObject {
             tag: "plugin"
         )
     }
+
+    /// 手动加载 / 强制重试（用户显式点了按钮才走到这里）
+    @MainActor
+    func loadManually(_ record: PluginRecord) {
+        resume(record.id)
+        record.quarantined = false
+        load(record)
+        loadedCount = plugins.filter { $0.state.isLoaded }.count
+    }
+
+    // MARK: - 崩溃隔离
+
+    // 原理很土但很有效：dlopen 之前先在 UserDefaults 里落一个标记并立即
+    // 刷盘，函数返回后清掉。如果这个插件把进程带崩了，清标记那行永远执行
+    // 不到，下次启动看到标记就知道「上一次是它干的」，于是不再自动加载。
+    // 这是唯一能覆盖「内核 SIGKILL」这类死法的手段——那种崩溃不会抛给
+    // 任何 Swift/ObjC 的 catch。
+
+    private func crashGuardKey(_ id: String) -> String { "gnoix.dlopen.guard.\(id)" }
+    private func suspendedKey(_ id: String) -> String { "gnoix.dlopen.suspended.\(id)" }
+
+    private func crashGuardTimestamp(_ id: String) -> Double? {
+        let v = UserDefaults.standard.double(forKey: crashGuardKey(id))
+        return v > 0 ? v : nil
+    }
+    private func armCrashGuard(_ id: String) {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: crashGuardKey(id))
+        UserDefaults.standard.synchronize()
+    }
+    private func clearCrashGuard(_ id: String) {
+        UserDefaults.standard.removeObject(forKey: crashGuardKey(id))
+        UserDefaults.standard.synchronize()
+    }
+    private func suspend(_ id: String) { UserDefaults.standard.set(true, forKey: suspendedKey(id)) }
+    private func resume(_ id: String) {
+        UserDefaults.standard.removeObject(forKey: suspendedKey(id))
+        UserDefaults.standard.removeObject(forKey: crashGuardKey(id))
+    }
+    func isSuspended(_ id: String) -> Bool { UserDefaults.standard.bool(forKey: suspendedKey(id)) }
 
     /// 宿主自己内嵌的插件：Bundle/Frameworks/*.framework，靠 Info.plist 里的 GnoixPluginID 识别
     private func discoverEmbedded() {
@@ -174,17 +246,21 @@ final class PluginStore: ObservableObject {
             guard let pluginID = plist["GnoixPluginID"] as? String else { continue }
 
             let exe = (plist["CFBundleExecutable"] as? String) ?? url.deletingPathExtension().lastPathComponent
+            let autoLoad = (plist["GnoixPluginAutoLoad"] as? Bool) ?? false
             let record = PluginRecord(
                 id: pluginID,
                 rootURL: url.deletingLastPathComponent(),
                 origin: .embedded,
+                autoLoad: autoLoad,
                 name: (plist["GnoixPluginName"] as? String) ?? pluginID,
                 version: (plist["CFBundleShortVersionString"] as? String) ?? "?",
                 apiVersion: (plist["GnoixPluginAPIVersion"] as? Int) ?? 1,
                 entryClass: (plist["GnoixPluginEntryClass"] as? String) ?? "",
                 binaryPath: "\(url.lastPathComponent)/\(exe)",
                 author: nil,
-                details: "内嵌于宿主 Bundle，随 App 一起签名"
+                details: autoLoad
+                    ? "内嵌于宿主 Bundle，随 App 一起签名，启动时自动加载"
+                    : "内嵌于宿主 Bundle，但未声明 GnoixPluginAutoLoad，需手动加载"
             )
             plugins.append(record)
         }
@@ -207,6 +283,7 @@ final class PluginStore: ObservableObject {
                 id: manifest.id,
                 rootURL: dir,
                 origin: .installed,
+                autoLoad: false,
                 name: manifest.name,
                 version: manifest.version,
                 apiVersion: manifest.apiVersion,
@@ -275,12 +352,22 @@ final class PluginStore: ObservableObject {
         }
 
         // 步骤 6：dlopen
+        // 从这一行起进程可能再也回不来（未签名镜像会被内核直接杀掉），
+        // 所以先把「我正在加载 X」落盘，作为下一次启动的线索。
         setenv("DYLD_PRINT_LIBRARIES", "0", 1) // 保持输出干净
-        guard let handle = openBinary(at: binaryURL, record: record) else { return }
+        armCrashGuard(record.id)
+        guard let handle = openBinary(at: binaryURL, record: record) else {
+            clearCrashGuard(record.id)
+            return
+        }
         handles[record.id] = handle
 
         // 步骤 7：入口类 + register()
-        guard registerEntryClass(record) else { return }
+        guard registerEntryClass(record) else {
+            clearCrashGuard(record.id)
+            return
+        }
+        clearCrashGuard(record.id)
 
         record.state = .loaded
         record.step("register() 返回，模块已登记进 ModuleRegistry")
@@ -394,7 +481,7 @@ final class PluginStore: ObservableObject {
             level: .info, tag: "plugin"
         )
         return PluginRecord(
-            id: manifest.id, rootURL: dest, origin: .installed,
+            id: manifest.id, rootURL: dest, origin: .installed, autoLoad: false,
             name: manifest.name, version: manifest.version,
             apiVersion: manifest.apiVersion, entryClass: manifest.entryClass,
             binaryPath: manifest.binaryPath, author: manifest.author, details: manifest.details

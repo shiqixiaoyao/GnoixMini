@@ -31,13 +31,33 @@ final class AppState: ObservableObject {
     @Published private(set) var bootError: String?
     @Published private(set) var moduleIDs: [String] = []
     @Published private(set) var pluginSummary = ""
+    /// 上一次进程没走到 boot.done 就没了
+    @Published private(set) var previousRunCrashed = false
 
     private var phaseLog: [String] = []
+
+    /// 启动编排放在 init 里，而不是 .task 里。
+    ///
+    /// 之前放在 `.task` 是个真实的坑：`.task` 在第一帧渲染之后才跑，那时
+    /// TabView 已经按「0 个模块」建好了树；插件 register() 完成后再突然多出
+    /// 一个模块，Tab 数量在运行时变化，SwiftUI 会重建整棵树，轻则状态丢失，
+    /// 重则直接崩。装配层要的是「UI 出现之前注册表就绪」，那就必须在 init 里跑完。
+    init() {
+        // 必须在 mark() 覆写 launch.phase.txt 之前读，否则线索就没了
+        previousRunCrashed = CrashTrap.previousRunCrashed()
+        bootstrap()
+    }
 
     // MARK: - 启动
 
     func bootstrap() {
         mark(.appInit, "GnoixMini 启动")
+        if previousRunCrashed {
+            LogStore.shared.append(
+                "上一次启动未走到 boot.done，具体死因见「日志 → 崩溃现场」",
+                level: .error, tag: "boot"
+            )
+        }
 
         // 宿主服务先就位，插件 register() 时才拿得到上下文
         installRouter()
@@ -53,8 +73,12 @@ final class AppState: ObservableObject {
 
         // 扫描 + 加载插件（内嵌 + 沙盒）
         PluginStore.shared.reloadAll()
-        let loaded = PluginStore.shared.plugins.filter { $0.state.isLoaded }
-        pluginSummary = "\(loaded.count)/\(PluginStore.shared.plugins.count)"
+        let all = PluginStore.shared.plugins
+        let loaded = all.filter { $0.state.isLoaded }
+        let isolated = all.filter(\.quarantined)
+        pluginSummary = isolated.isEmpty
+            ? "\(loaded.count)/\(all.count)"
+            : "\(loaded.count)/\(all.count)（隔离 \(isolated.count)）"
         mark(.pluginsReady, "插件加载完成：\(pluginSummary)")
 
         // 模块装配
@@ -82,8 +106,7 @@ final class AppState: ObservableObject {
 
     /// 每一步都覆盖写，最后一行永远是当前进度
     private func flushPhaseFile() {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let url = dir.appendingPathComponent("launch.phase.txt")
+        let url = Documents.directory.appendingPathComponent("launch.phase.txt")
         try? phaseLog.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
@@ -113,9 +136,14 @@ final class AppState: ObservableObject {
     func reloadPlugins() {
         ModuleRegistry.shared.releaseAllInstances()
         PluginStore.shared.reloadAll()
-        let loaded = PluginStore.shared.plugins.filter { $0.state.isLoaded }
-        pluginSummary = "\(loaded.count)/\(PluginStore.shared.plugins.count)"
+        let all = PluginStore.shared.plugins
+        let loaded = all.filter { $0.state.isLoaded }
+        let isolated = all.filter(\.quarantined)
+        pluginSummary = isolated.isEmpty
+            ? "\(loaded.count)/\(all.count)"
+            : "\(loaded.count)/\(all.count)（隔离 \(isolated.count)）"
         moduleIDs = ModuleRegistry.shared.sortedModules.map(\.id)
+        previousRunCrashed = false
     }
 }
 

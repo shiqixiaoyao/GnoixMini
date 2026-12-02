@@ -55,7 +55,7 @@ struct PluginsView: View {
                 } header: {
                     Text("已发现插件")
                 } footer: {
-                    Text("「宿主内嵌」的插件跟 App 一起签名，能真正 dlopen；「沙盒安装」的插件二进制未签名，iOS 会拒绝加载——这正是官方需要内置 ZSign 递归重签的原因。")
+                    Text("只有跟着本 App 一起编译签名的插件（Info.plist 里 GnoixPluginAutoLoad=true）才会在启动时自动 dlopen。第三方二进制默认不碰——签名主体对不上时，iOS 是在 dlopen 内部直接 SIGKILL，App 没有任何机会捕获，只能靠「不加载」来保命。")
                 }
 
                 Section {
@@ -160,7 +160,7 @@ struct PluginRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: record.state.symbol)
+            Image(systemName: record.quarantined ? "exclamationmark.shield.fill" : record.state.symbol)
                 .foregroundStyle(tint)
                 .font(.title3)
                 .frame(width: 26)
@@ -171,6 +171,14 @@ struct PluginRow: View {
                     Text("v\(record.version)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                    if record.quarantined {
+                        Text("隔离")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.orange.opacity(0.18), in: Capsule())
+                            .foregroundStyle(.orange)
+                    }
                 }
                 Text("\(record.origin.rawValue) · \(record.id)")
                     .font(.caption)
@@ -226,6 +234,28 @@ struct PluginDetailView: View {
                 LabeledContent("来源", value: record.origin.rawValue)
                 if let a = record.author { LabeledContent("作者", value: a) }
                 if let d = record.details { Text(d).font(.footnote).foregroundStyle(.secondary) }
+            }
+
+            Section {
+                if record.state.isLoaded {
+                    Label("已加载，无需重复 dlopen", systemImage: "checkmark.seal")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        PluginStore.shared.loadManually(record)
+                    } label: {
+                        Label(record.quarantined ? "强制重试（有崩溃风险）" : "加载这个插件",
+                              systemImage: "play.circle")
+                    }
+                }
+                if record.quarantined {
+                    Text("上一次加载它时进程直接死了。iOS 对签名不匹配的镜像是在 dlopen 里用 SIGKILL 处理的，App 内部一行 catch 都拦不到，所以默认隔离，只有你手动点重试才会再碰它。")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            } header: {
+                Text("动作")
             }
 
             Section("加载状态") {
